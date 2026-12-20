@@ -450,6 +450,20 @@ describe("scripts/docker/setup.sh", () => {
     },
   );
 
+  it("continues Gateway setup without starting the helper when socket preparation fails", async () => {
+    const { result, log, lines } = await runLoggedSetup(
+      { DOCKER_STUB_FAIL_MATCH: "dist/docker-host-locality.js --prepare" },
+      ["--offline"],
+    );
+
+    expect(result.status).toBe(0);
+    expect(result.stderr).toContain("Local HTTP sign-in helper could not start");
+    expect(log).not.toContain("up -d --pull never --no-build openclaw-host-locality");
+    expect(log).toContain("exec -T openclaw-gateway node dist/docker-healthcheck.js");
+    expect(log).toContain("config set agents.defaults.sandbox.mode off");
+    expectOfflineComposePolicy(lines);
+  });
+
   it("preserves Gateway startup failure status without attempting the optional helper", async () => {
     const { result, log } = await runLoggedSetup(
       {
@@ -801,17 +815,16 @@ describe("scripts/docker/setup.sh", () => {
 
   it("keeps the Compose services aligned with container networking and durable state", async () => {
     const compose = await readFile(join(repoRoot, "docker-compose.yml"), "utf8");
-    const { services, volumes } = parse(compose) as {
+    const { services } = parse(compose) as {
       services: Record<
         "openclaw-gateway" | "openclaw-cli" | "openclaw-host-locality",
         {
           environment: Record<string, string>;
           command: string[];
           ports: string[];
-          volumes: string[];
+          volumes: unknown[];
         }
       >;
-      volumes: Record<"openclaw-host-locality", { external?: boolean }>;
     };
     const gateway = services["openclaw-gateway"];
     const helper = services["openclaw-host-locality"];
@@ -819,12 +832,18 @@ describe("scripts/docker/setup.sh", () => {
     expect(helper).toMatchObject({
       network_mode: "host",
       depends_on: { "openclaw-gateway": { condition: "service_started" } },
-      volumes: ["openclaw-host-locality:/run/openclaw-host-locality"],
+      environment: { OPENCLAW_STATE_DIR: "/home/node/.openclaw" },
     });
+    expect(helper.volumes).toEqual([
+      {
+        type: "bind",
+        source: "${OPENCLAW_CONFIG_DIR:-${HOME:-/tmp}/.openclaw}/host-locality",
+        target: "/home/node/.openclaw/host-locality",
+        bind: { create_host_path: false },
+      },
+    ]);
     expect(helper).not.toHaveProperty("profiles");
-    expect(gateway.volumes).toContain("openclaw-host-locality:/run/openclaw-host-locality:ro");
-    expect(volumes).toHaveProperty("openclaw-host-locality");
-    expect(volumes["openclaw-host-locality"].external).not.toBe(true);
+    expect(gateway.volumes).toEqual(services["openclaw-cli"].volumes);
     expect(services["openclaw-cli"]).toMatchObject({
       network_mode: "service:openclaw-gateway",
       pid: "service:openclaw-gateway",

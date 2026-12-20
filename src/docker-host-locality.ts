@@ -57,16 +57,18 @@ if (isMainModule({ currentFile: fileURLToPath(import.meta.url) })) {
   const directory = path.dirname(HOST_LOCALITY_SOCKET_PATH);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   chmodSync(directory, 0o700);
-  try {
-    unlinkSync(HOST_LOCALITY_SOCKET_PATH);
-  } catch (error) {
-    if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") {
-      throw error;
+  if (!process.argv.includes("--prepare")) {
+    try {
+      unlinkSync(HOST_LOCALITY_SOCKET_PATH);
+    } catch (error) {
+      if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") {
+        throw error;
+      }
     }
+    const server = createDockerHostLocalityServer();
+    server.listen(HOST_LOCALITY_SOCKET_PATH, () => chmodSync(HOST_LOCALITY_SOCKET_PATH, 0o600));
+    const stop = () => server.close();
+    process.once("SIGTERM", stop);
+    process.once("SIGINT", stop);
   }
-  const server = createDockerHostLocalityServer();
-  server.listen(HOST_LOCALITY_SOCKET_PATH, () => chmodSync(HOST_LOCALITY_SOCKET_PATH, 0o600));
-  const stop = () => server.close();
-  process.once("SIGTERM", stop);
-  process.once("SIGINT", stop);
 }

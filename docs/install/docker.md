@@ -88,7 +88,7 @@ Hosting mutually untrusted users? Run a separate Gateway for each trust boundary
 
     Local HTTP sign-in requires loopback-only publishing. Set `OPENCLAW_GATEWAY_PORT=127.0.0.1:18789` before setup (export it) or manual startup (in `.env`). Keep image and Compose versions matched. Manual startup uses the [two-stage flow](/install/docker#manual-flow).
 
-    The helper verifies host-bridge connections, not VPNKit-forwarded connections. Use [HTTPS](/gateway/stable-https-url) for VPNKit paths, other dashboard addresses, or when Docker rejects helper host networking. Helper failure leaves Gateway startup unaffected.
+    The helper verifies host-bridge connections, not VPNKit-forwarded connections. Use [HTTPS](/gateway/stable-https-url) for VPNKit paths, other dashboard addresses, or when Docker rejects helper host networking. Setup continues if socket preparation or helper startup fails.
 
     With `gateway.controlUi.allowedOrigins` unset, images accept `gateway.publicOrigin` and localhost/127.0.0.1 HTTP origins on the published host port. Localhost defaults require a localhost-accessible mapping and non-`trusted-proxy` auth. An explicit list, including `[]`, replaces these runtime defaults. Update or remove older lists containing the wrong port.
 
@@ -290,11 +290,14 @@ docker compose run --rm --no-deps --entrypoint node openclaw-gateway \
 docker compose run --rm --no-deps --entrypoint node openclaw-gateway \
   dist/index.js config set --batch-json '[{"path":"gateway.mode","value":"local"},{"path":"gateway.bind","value":"lan"}]'
 docker compose up -d openclaw-gateway &&
-  { docker compose up -d openclaw-host-locality || echo 'Local HTTP sign-in helper unavailable. Use HTTPS.'; }
+  { docker compose exec -T openclaw-gateway node dist/docker-host-locality.js --prepare &&
+      docker compose up -d openclaw-host-locality || echo 'Local HTTP sign-in helper unavailable. Use HTTPS.'; }
 ```
 
 Unlike setup, bare `docker compose up -d` can fail on helper errors.
-`docker compose down` removes both services.
+`docker compose down` removes both services. The socket-only `host-locality` directory
+under your config directory can remain; it stores no credentials or cached locality
+decisions. The helper mounts only that subdirectory, not the rest of your config.
 
 Docker excludes `.git`. Build arguments identify the source and build time in About.
 Setup supplies them automatically.

@@ -221,7 +221,8 @@ run_gateway_up() {
     up_args+=(--pull never --no-build)
   fi
   docker compose "${compose_args[@]}" "${up_args[@]}" "$@" openclaw-gateway || return $?
-  if ! docker compose "${compose_args[@]}" "${up_args[@]}" openclaw-host-locality; then
+  if ! docker compose "${compose_args[@]}" exec -T openclaw-gateway node dist/docker-host-locality.js --prepare ||
+    ! docker compose "${compose_args[@]}" "${up_args[@]}" openclaw-host-locality; then
     echo "WARNING: Local HTTP sign-in helper could not start. Gateway startup will continue." >&2
     echo "  Use HTTPS for browser sign-in: https://docs.openclaw.ai/gateway/stable-https-url" >&2
   fi
