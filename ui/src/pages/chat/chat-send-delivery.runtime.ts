@@ -25,6 +25,7 @@ import {
   type QueuedChatSendResult,
 } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { excludeComposerAttachments, readQueuedMessageById } from "./chat-queue.ts";
 import { formatTerminalChatSendAckError, isTerminalFailureChatSendAck } from "./chat-send-ack.ts";
 import { restoreRejectedChatDelivery } from "./chat-send-composer.ts";
@@ -257,9 +258,21 @@ export async function sendPreparedChatQueueItem(
       const runId = prepared.sendRunId ?? generateUUID();
       const startedAt = Date.now();
       const requestStartedAtMs = performance.now();
+      let displayTargetRunId = prepared.displayTargetRunId;
+      if (!prepared.sendAttempts) {
+        const canJoinRun =
+          prepared.queueMode === "steer" || (!prepared.queueMode && options?.allowActiveRunSend);
+        displayTargetRunId = null;
+        if (canJoinRun && isVisible() && hasDirectSessionRun(host)) {
+          const ids = host.chatRunId ? undefined : chatProviderReviewRow(host)?.activeRunIds;
+          const activeRunId = host.chatRunId ?? (ids?.length === 1 ? ids[0] : undefined);
+          displayTargetRunId = activeRunId && activeRunId !== runId ? activeRunId : null;
+        }
+      }
       const sendingItem = updateQueuedSendItem(host, storageMode, id, (item) => ({
         ...item,
         sendAttempts: (item.sendAttempts ?? 0) + 1,
+        displayTargetRunId,
         ...(options?.offlineAdmission?.mode === "guarded"
           ? { offlineTarget: "guarded" as const }
           : {}),
@@ -281,7 +294,7 @@ export async function sendPreparedChatQueueItem(
           ? captureChatNativeRuntimeRecovery(host, route)
           : undefined;
       let steerSubmission: ReturnType<ChatHost["chatSubmissions"]["retain"]>;
-      const buildSubmittedUserMessage = (steerTargetRunId?: string) =>
+      const buildSubmittedUserMessage = () =>
         buildLocalUserMessage(
           {
             ...prepared,
@@ -290,7 +303,7 @@ export async function sendPreparedChatQueueItem(
             attachments,
             createdAt: startedAt,
             runId,
-            ...(steerTargetRunId ? { steerTargetRunId } : {}),
+            ...(displayTargetRunId ? { steerTargetRunId: displayTargetRunId } : {}),
           },
           "complete",
         );
@@ -324,8 +337,7 @@ export async function sendPreparedChatQueueItem(
         const steering = prepared.queueMode === "steer" && isVisible() && hasDirectSessionRun(host);
         const steersSessionRun = steering && !host.chatRunId;
         if (steering && isVisible()) {
-          const steerTargetRunId = host.chatRunId ?? undefined;
-          const projectedMessage = buildSubmittedUserMessage(steerTargetRunId);
+          const projectedMessage = buildSubmittedUserMessage();
           if (projectedMessage) {
             steerSubmission = host.chatSubmissions.retain({
               kind: "delivered",
