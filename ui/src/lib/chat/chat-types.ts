@@ -192,6 +192,7 @@ export type ChatQueueItem = {
   pendingRunId?: string;
   offlineTarget?: "captured" | "guarded";
   displayTargetRunId?: string | null;
+  waitingForInjection?: true;
   sendAttempts?: number;
   sendError?: string;
   sendRunId?: string;
