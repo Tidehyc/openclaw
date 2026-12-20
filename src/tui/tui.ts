@@ -12,6 +12,7 @@ import {
   resolveSessionAgentId,
   tryResolveDefaultAgentId,
 } from "../agents/agent-scope.js";
+import { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.shared.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
@@ -1485,7 +1486,14 @@ async function runTuiUnlocked(
       };
     },
     refreshAgents,
-    abortActive,
+    abortActive: async (params) => {
+      if (restoreQueuedStartupSubmit("canceled queued message")) {
+        tui.requestRender();
+        return;
+      }
+      await abortActive(params);
+    },
+    cancelQueuedStartupSubmit: () => restoreQueuedStartupSubmit("canceled queued message"),
     setActivityStatus,
     noteLocalRunId: localRunIds.note,
     noteLocalBtwRunId: localBtwRunIds.note,
@@ -1517,6 +1525,13 @@ async function runTuiUnlocked(
     admitMessage: resolveMessageAdmission,
     onBlockedMessageSubmit: reportBlockedMessageSubmit,
     onStartupQueueSubmit: (value) => {
+      if (isAbortRequestText(value)) {
+        if (restoreQueuedStartupSubmit("canceled queued message")) {
+          tui.requestRender();
+          return "handled";
+        }
+        return "decline";
+      }
       if (!canQueueStartupSubmit()) {
         return "decline";
       }
