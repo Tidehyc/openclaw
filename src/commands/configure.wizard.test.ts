@@ -39,6 +39,44 @@ function agentConfig(config: OpenClawConfig) {
   queueWizardPrompts({ select: ["configure"], confirm: [], text: "/tmp/new-workspace" });
 }
 
+async function runLoopbackWizard(route: "section" | "revisit", container: boolean) {
+  const { promptGatewayConfig } =
+    await vi.importActual<typeof import("./configure.gateway.js")>("./configure.gateway.js");
+  mocks.promptGatewayConfig.mockImplementation(promptGatewayConfig);
+  vi.mocked(isContainerEnvironment).mockReturnValue(container);
+
+  const revisit = route === "revisit";
+  const loopback = ["loopback", "trusted-proxy", "off"];
+  const answers = ["18789", "x-forwarded-user", "", "", "127.0.0.1"];
+  queueWizardPrompts({
+    select: revisit
+      ? ["local", "gateway", "lan", "trusted-proxy", "off", "gateway", ...loopback, "__continue"]
+      : ["local", ...loopback],
+    confirm: revisit ? [false, false] : [false],
+  });
+  for (const value of revisit ? [...answers, ...answers] : answers) {
+    mocks.clackText.mockResolvedValueOnce(value);
+  }
+  await runConfigureWizard(revisit ? {} : { sections: ["gateway"] });
+}
+
+function expectLoopbackWithoutConsent() {
+  expect(mocks.clackConfirm).toHaveBeenCalledWith(
+    expect.objectContaining({
+      message: expect.stringContaining(t("wizard.gateway.trustedProxyAllowLoopback")),
+      initialValue: false,
+    }),
+  );
+  expect(written().gateway?.bind).toBe("loopback");
+  expect(written().gateway?.auth?.trustedProxy?.allowLoopback).toBeUndefined();
+}
+
+function reachabilityWarningOrder() {
+  return mocks.note.mock.invocationCallOrder.filter(
+    (_, index) => mocks.note.mock.calls[index]?.[1] === "Node reachability",
+  );
+}
+
 function expectWorkspaceSetup(workspaceDir: string, agentId: string) {
   expect(mocks.setupPluginConfig).toHaveBeenCalledWith(expect.objectContaining({ workspaceDir }));
   expect(mocks.setupSkills).toHaveBeenCalledWith(
@@ -118,105 +156,29 @@ describe("runConfigureWizard", () => {
   ])(
     "handles $name before persisting and retains proxy consent",
     async ({ gateway, exists, container, warning }) => {
-      const { promptGatewayConfig } =
-        await vi.importActual<typeof import("./configure.gateway.js")>("./configure.gateway.js");
-      mocks.promptGatewayConfig.mockImplementation(promptGatewayConfig);
       const config: OpenClawConfig = gateway ? { gateway: { mode: "local", ...gateway } } : {};
-      setupBaseWizardState(config);
       mocks.readConfigFileSnapshot.mockResolvedValue({ ...EMPTY_CONFIG_SNAPSHOT, exists, config });
-      vi.mocked(isContainerEnvironment).mockReturnValue(container);
-      queueWizardPrompts({
-        select: ["local", "loopback", "trusted-proxy", "off"],
-        confirm: [false],
-      });
-      for (const value of ["18789", "x-forwarded-user", "", "", "127.0.0.1"]) {
-        mocks.clackText.mockResolvedValueOnce(value);
-      }
+      await runLoopbackWizard("section", container);
 
-      await runConfigureWizard({ sections: ["gateway"] });
-
-      const warningIndex = mocks.note.mock.calls.findIndex(
-        ([, title]) => title === "Node reachability",
-      );
+      const warnings = reachabilityWarningOrder();
+      expect(warnings).toHaveLength(warning ? 1 : 0);
       if (warning) {
-        expect(warningIndex).toBeGreaterThanOrEqual(0);
-        expect(mocks.note.mock.invocationCallOrder[warningIndex]).toBeLessThan(
-          mocks.writeConfigFile.mock.invocationCallOrder[0]!,
-        );
-      } else {
-        expect(warningIndex).toBe(-1);
+        expect(warnings[0]).toBeLessThan(mocks.writeConfigFile.mock.invocationCallOrder[0]!);
       }
-      expect(mocks.clackConfirm).toHaveBeenCalledWith(
-        expect.objectContaining({
-          message: expect.stringContaining(t("wizard.gateway.trustedProxyAllowLoopback")),
-          initialValue: false,
-        }),
-      );
-      expect(written().gateway?.bind).toBe("loopback");
-      expect(written().gateway?.auth?.trustedProxy?.allowLoopback).toBeUndefined();
+      expectLoopbackWithoutConsent();
     },
   );
 
   it("warns before a same-session loopback cutover but not the initial save", async () => {
-    const { promptGatewayConfig } =
-      await vi.importActual<typeof import("./configure.gateway.js")>("./configure.gateway.js");
-    mocks.promptGatewayConfig.mockImplementation(promptGatewayConfig);
-    vi.mocked(isContainerEnvironment).mockReturnValue(true);
-    queueWizardPrompts({
-      select: [
-        "local",
-        "gateway",
-        "lan",
-        "trusted-proxy",
-        "off",
-        "gateway",
-        "loopback",
-        "trusted-proxy",
-        "off",
-        "__continue",
-      ],
-      confirm: [false, false],
-    });
-    for (const value of [
-      "18789",
-      "x-forwarded-user",
-      "",
-      "",
-      "127.0.0.1",
-      "18789",
-      "x-forwarded-user",
-      "",
-      "",
-      "127.0.0.1",
-    ]) {
-      mocks.clackText.mockResolvedValueOnce(value);
-    }
-
-    await runConfigureWizard({});
+    await runLoopbackWizard("revisit", true);
 
     expect(mocks.writeConfigFile).toHaveBeenCalledTimes(2);
     expect(mocks.writeConfigFile.mock.calls[0]![0].gateway?.bind).toBe("lan");
-    const warningIndex = mocks.note.mock.calls.findIndex(
-      ([, title]) => title === "Node reachability",
-    );
-    expect(warningIndex).toBeGreaterThanOrEqual(0);
-    expect(mocks.note.mock.calls.filter(([, title]) => title === "Node reachability")).toHaveLength(
-      1,
-    );
-    expect(mocks.note.mock.invocationCallOrder[warningIndex]).toBeGreaterThan(
-      mocks.writeConfigFile.mock.invocationCallOrder[0]!,
-    );
-    expect(mocks.note.mock.invocationCallOrder[warningIndex]).toBeLessThan(
-      mocks.writeConfigFile.mock.invocationCallOrder[1]!,
-    );
-    expect(mocks.clackConfirm).toHaveBeenCalledWith(
-      expect.objectContaining({
-        message: expect.stringContaining(t("wizard.gateway.trustedProxyAllowLoopback")),
-        initialValue: false,
-      }),
-    );
-    expect(written().gateway?.bind).toBe("loopback");
-    expect(written().gateway?.auth?.trustedProxy?.allowLoopback).toBeUndefined();
+    const warnings = reachabilityWarningOrder();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toBeGreaterThan(mocks.writeConfigFile.mock.invocationCallOrder[0]!);
+    expect(warnings[0]).toBeLessThan(mocks.writeConfigFile.mock.invocationCallOrder[1]!);
+    expectLoopbackWithoutConsent();
   });
 
   it("dispatches the memory section and persists its verified choice without gateway setup", async () => {
